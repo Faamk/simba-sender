@@ -1,0 +1,124 @@
+# Lives in the PUBLIC downloads repo (Faamk/simba-sender). Source of truth:
+# R3-Sof/release/downloads-repo/ - edit it there and copy it over.
+#
+# Builds "SIMBA Sender.exe" from the private repo R3-Sof, publishes it as a GitHub Release and
+# deploys the download page (R3-Sof/site/) to GitHub Pages.
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   SOURCE_REPO_TOKEN         fine-grained PAT, "Contents: Read" on Faamk/R3-Sof
+#   GOOGLE_OAUTH_CLIENT_JSON  contents of google-oauth-client.json (Desktop app client).
+#                             Optional: without it the exe builds but Google sign-in is disabled.
+#
+# These logs are public: never echo secrets or source code here.
+name: Build SIMBA Sender
+
+on:
+  repository_dispatch:
+    types: [source-push]       # sent by R3-Sof on every push to main
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "R3-Sof commit or branch to build"
+        default: main
+      skip_wait:
+        description: "Build now (skip the 30 min wait)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  SOURCE_REPO: Faamk/R3-Sof
+  KEEP_RELEASES: 10
+
+jobs:
+  # Debounce: each new request cancels the previous one while it is still waiting.
+  wait:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: wait
+      cancel-in-progress: true
+    steps:
+      - name: Wait 30 minutes for more commits
+        if: github.event_name == 'repository_dispatch' || !inputs.skip_wait
+        run: sleep 1800
+
+  build:
+    needs: wait
+    runs-on: windows-latest
+    timeout-minutes: 30
+    concurrency:
+      group: build             # never cancel a build half-way through publishing
+      cancel-in-progress: false
+    steps:
+      - name: Check out R3-Sof
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ github.event.client_payload.sha || inputs.ref || 'main' }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Add Google OAuth client
+        env:
+          OAUTH_JSON: ${{ secrets.GOOGLE_OAUTH_CLIENT_JSON }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:OAUTH_JSON)) {
+            Write-Host "::warning::GOOGLE_OAUTH_CLIENT_JSON not set - this exe cannot sign in with Google"
+          } else {
+            New-Item -ItemType Directory -Force src\credentials | Out-Null
+            [IO.File]::WriteAllText("$PWD\src\credentials\google-oauth-client.json", $env:OAUTH_JSON)
+          }
+
+      - name: Test and build
+        shell: pwsh
+        run: ./src/build.ps1
+
+      - name: Publish release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $sha = (git -C src rev-parse --short=7 HEAD)
+          $stamp = [DateTime]::UtcNow.AddHours(-3)            # Brasília time
+          $tag = "build-{0:yyyyMMdd-HHmm}-$sha" -f $stamp
+          Copy-Item "src\dist\SIMBA Sender.exe" "SIMBA-Sender.exe"
+          $notes = "Versão de teste gerada em {0:dd/MM/yyyy HH:mm} (commit $sha)." -f $stamp
+          gh release create $tag "SIMBA-Sender.exe" --repo $env:GITHUB_REPOSITORY `
+            --title ("SIMBA Sender {0:dd/MM/yyyy HH:mm}" -f $stamp) --notes $notes --latest
+          if ($LASTEXITCODE -ne 0) { throw "release failed" }
+
+          # Keep only the newest releases.
+          $old = gh release list --repo $env:GITHUB_REPOSITORY --limit 200 --json tagName,createdAt |
+            ConvertFrom-Json | Sort-Object createdAt -Descending | Select-Object -Skip $env:KEEP_RELEASES
+          foreach ($r in $old) {
+            gh release delete $r.tagName --repo $env:GITHUB_REPOSITORY --yes --cleanup-tag
+          }
+
+      - name: Prepare download page
+        shell: pwsh
+        run: Copy-Item src\app\ui\icon.png src\site\icon.png
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: src/site
+
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
