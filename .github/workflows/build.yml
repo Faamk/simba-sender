@@ -79,6 +79,15 @@ jobs:
             [IO.File]::WriteAllText("$PWD\src\credentials\google-oauth-client.json", $env:OAUTH_JSON)
           }
 
+      # The tag is baked into the exe (build_info.json) so it can tell when a newer release exists.
+      - name: Choose release tag
+        shell: pwsh
+        run: |
+          $sha = (git -C src rev-parse --short=7 HEAD)
+          $stamp = [DateTime]::UtcNow.AddHours(-3)            # Brasília time
+          "SIMBA_BUILD_TAG=build-{0:yyyyMMdd-HHmm}-$sha" -f $stamp >> $env:GITHUB_ENV
+          "BUILD_STAMP={0:dd/MM/yyyy HH:mm}" -f $stamp >> $env:GITHUB_ENV
+
       - name: Test and build
         shell: pwsh
         run: ./src/build.ps1
@@ -90,12 +99,11 @@ jobs:
         shell: pwsh
         run: |
           $sha = (git -C src rev-parse --short=7 HEAD)
-          $stamp = [DateTime]::UtcNow.AddHours(-3)            # Brasília time
-          $tag = "build-{0:yyyyMMdd-HHmm}-$sha" -f $stamp
+          $tag = $env:SIMBA_BUILD_TAG
           Copy-Item "src\dist\SIMBA Sender.exe" "SIMBA-Sender.exe"
-          $notes = "Versão de teste gerada em {0:dd/MM/yyyy HH:mm} (commit $sha)." -f $stamp
+          $notes = "Versão de teste gerada em $env:BUILD_STAMP (commit $sha)."
           gh release create $tag "SIMBA-Sender.exe" --repo $env:GITHUB_REPOSITORY `
-            --title ("SIMBA Sender {0:dd/MM/yyyy HH:mm}" -f $stamp) --notes $notes --latest
+            --title "SIMBA Sender $env:BUILD_STAMP" --notes $notes --latest
           if ($LASTEXITCODE -ne 0) { throw "release failed" }
 
           # Keep only the newest releases.
