@@ -101,7 +101,7 @@ jobs:
           $sha = (git -C src rev-parse --short=7 HEAD)
           $tag = $env:SIMBA_BUILD_TAG
           Copy-Item "src\dist\SIMBA Sender.exe" "SIMBA-Sender.exe"
-          $notes = "Versão de teste gerada em $env:BUILD_STAMP (commit $sha)."
+          $notes = "Versão gerada em $env:BUILD_STAMP (commit $sha)."
           gh release create $tag "SIMBA-Sender.exe" --repo $env:GITHUB_REPOSITORY `
             --title "SIMBA Sender $env:BUILD_STAMP" --notes $notes --latest
           if ($LASTEXITCODE -ne 0) { throw "release failed" }
